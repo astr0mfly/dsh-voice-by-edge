@@ -29,8 +29,8 @@ A plugin for the DSH **web page** that adds a **Voice Practice** mode toggle to 
 **方式一：从 GitHub 安装（推荐，给其他用户）**
 
 ```sh
-# 钉住 commit 保证可复现：
-dsh plugin --profile web add "github:astr0mfly/dsh-voice-by-edge#<commit-sha>"
+# 钉住 commit 保证可复现（当前最新为 c2b51e1）：
+dsh plugin --profile web add "github:astr0mfly/dsh-voice-by-edge#c2b51e1bc643687b4cbf53d4cc258a211ecf5f1b"
 # 或打 tarball：
 pnpm pack && dsh plugin --profile web add ./dsh-voice-by-edge-<version>.tgz
 ```
