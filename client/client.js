@@ -59,11 +59,13 @@ window.__ModuleLoader__.load({
 			"bar.mic.error": "语音输入出错",
 			"bar.err.unsupported": "当前浏览器不支持语音输入，请使用 Chrome 或 Edge",
 			"bar.err.notAllowed": "麦克风权限被拒绝：请点击地址栏左侧🔒图标，允许此站点使用麦克风后重试",
+			"bar.err.noDevice": "未检测到可用的麦克风设备：请确认麦克风已连接并在 Windows 设置（设置 → 系统 → 声音 → 输入）中启用，然后重试",
 			"bar.err.service": "语音识别服务不可用：Chrome 的语音识别需要能访问 Google 服务，若网络受限请改用 Edge 浏览器",
 			"bar.err.noSpeech": "没有听到声音，请靠近麦克风再试一次",
 			"bar.autoRead": "自动朗读",
 			"bar.echo": "跟读回放",
 			"bar.autoSend": "自动发送",
+			"bar.continuous": "持续聆听（免手动）",
 			"bar.rate": "语速",
 			"bar.stop": "停止朗读",
 			"read.title": "朗读这条回复",
@@ -89,11 +91,13 @@ window.__ModuleLoader__.load({
 			"bar.mic.error": "Speech input error",
 			"bar.err.unsupported": "Speech input is not supported in this browser — use Chrome or Edge",
 			"bar.err.notAllowed": "Microphone permission denied: click the 🔒 icon in the address bar and allow this site to use the microphone",
+			"bar.err.noDevice": "No usable microphone was detected: check that a mic is connected and enabled in Windows Settings (Settings → System → Sound → Input), then retry",
 			"bar.err.service": "Speech recognition service unavailable: Chrome's recognizer needs access to Google services — try Edge if your network blocks it",
 			"bar.err.noSpeech": "No speech detected — move closer to the microphone and try again",
 			"bar.autoRead": "Auto read-aloud",
 			"bar.echo": "Echo my message",
 			"bar.autoSend": "Auto send",
+			"bar.continuous": "Continuous listening (hands-free)",
 			"bar.rate": "Rate",
 			"bar.stop": "Stop speaking",
 			"read.title": "Read this reply aloud",
@@ -117,7 +121,8 @@ window.__ModuleLoader__.load({
 			rate: 1,
 			autoRead: true,
 			echo: false,
-			autoSend: true
+			autoSend: true,
+			continuous: false
 		};
 		let state = null;
 		function loadState() {
@@ -229,6 +234,15 @@ window.__ModuleLoader__.load({
 			const segments = [];
 			for (const sentence of sentences) {
 				const lang = detectLang(sentence);
+				// A single sentence longer than the chunk budget (dense tables /
+				// lists without sentence-final punctuation) must still be split so
+				// the host TTS text limit (600 chars) is never exceeded.
+				if (sentence.length > MAX_CHUNK) {
+					for (let i = 0; i < sentence.length; i += MAX_CHUNK) {
+						segments.push({ text: sentence.slice(i, i + MAX_CHUNK), lang });
+					}
+					continue;
+				}
 				const last = segments[segments.length - 1];
 				if (last !== undefined && last.lang === lang && last.text.length + sentence.length + 1 <= MAX_CHUNK) {
 					last.text += " " + sentence;
@@ -453,10 +467,27 @@ window.__ModuleLoader__.load({
 		*/
 		function sttErrorKey(code) {
 			if (code === "not-allowed" || code === "service-not-allowed") return "bar.err.notAllowed";
+			// Chromium reports `audio-capture` when no usable input device exists.
+			if (code === "audio-capture" || code === "noDevice") return "bar.err.noDevice";
 			if (code === "network") return "bar.err.service";
 			if (code === "no-speech") return "bar.err.noSpeech";
 			if (code === "unsupported") return "bar.err.unsupported";
 			return "bar.mic.error";
+		}
+		/**
+		* Probe whether the browser sees at least one audio input device,
+		* without requesting the mic permission (labels stay empty, but kinds
+		* are still reported). Resolves false only when truly no input exists.
+		* @returns {Promise<boolean>}
+		*/
+		function hasMicDevice() {
+			if (typeof navigator === "undefined" || !navigator.mediaDevices
+				|| typeof navigator.mediaDevices.enumerateDevices !== "function") {
+				return Promise.resolve(true); // cannot probe → assume available
+			}
+			return navigator.mediaDevices.enumerateDevices()
+				.then((devices) => devices.some((d) => d.kind === "audioinput"))
+				.catch(() => true);
 		}
 		/**
 		* Create a speech recognizer for one locale.
@@ -562,11 +593,41 @@ window.__ModuleLoader__.load({
 			const autoRead = useVoiceState((s) => s.prefs.autoRead);
 			const echo = useVoiceState((s) => s.prefs.echo);
 			const autoSend = useVoiceState((s) => s.prefs.autoSend);
+			const continuous = useVoiceState((s) => s.prefs.continuous);
 			const speaking = useSpeakActive();
 			const [listening, setListening] = react.useState(false);
 			const [sttError, setSttError] = react.useState(null);
 			const recRef = react.useRef(null);
 			const finalTextRef = react.useRef("");
+			/** True once the user (or mode teardown) asked to stop; blocks chain restarts. */
+			const stopRequestedRef = react.useRef(false);
+			const restartTimerRef = react.useRef(null);
+			const clearRestartTimer = () => {
+				if (restartTimerRef.current !== null) {
+					clearTimeout(restartTimerRef.current);
+					restartTimerRef.current = null;
+				}
+			};
+			/** Per-session watchdog: no result events → the recognizer may be silently stuck. */
+			const watchdogTimerRef = react.useRef(null);
+			const transientCountRef = react.useRef(0);
+			const clearWatchdog = () => {
+				if (watchdogTimerRef.current !== null) {
+					clearTimeout(watchdogTimerRef.current);
+					watchdogTimerRef.current = null;
+				}
+			};
+			const resetWatchdog = () => {
+				clearWatchdog();
+				if (stopRequestedRef.current || !state.prefs.continuous) return;
+				watchdogTimerRef.current = setTimeout(() => {
+					watchdogTimerRef.current = null;
+					// 10s without any result event → abort so onend reopens a fresh capture.
+					if (!stopRequestedRef.current && state.prefs.continuous && recRef.current !== null) {
+						try { recRef.current.abort(); } catch {}
+					}
+				}, 10000);
+			};
 
 			// Auto read-aloud: speak finalized assistant messages that arrived
 			// after the baseline while the mode + auto-read are on.
@@ -597,6 +658,9 @@ window.__ModuleLoader__.load({
 			// Stop recognition + speech when the mode is turned off / unmounted.
 			react.useEffect(() => {
 				if (!enabled) {
+					stopRequestedRef.current = true;
+					clearRestartTimer();
+					clearWatchdog();
 					if (recRef.current !== null) {
 						try { recRef.current.abort(); } catch {}
 						recRef.current = null;
@@ -604,8 +668,13 @@ window.__ModuleLoader__.load({
 					micBusy = false;
 					setListening(false);
 					stopSpeaking();
+				} else {
+					stopRequestedRef.current = false;
 				}
 				return () => {
+					stopRequestedRef.current = true;
+					clearRestartTimer();
+					clearWatchdog();
 					if (recRef.current !== null) {
 						try { recRef.current.abort(); } catch {}
 						recRef.current = null;
@@ -628,52 +697,116 @@ window.__ModuleLoader__.load({
 				});
 			};
 
-			const startMic = () => {
+			const startMic = async () => {
 				if (!STT_SUPPORTED) {
 					setSttError("unsupported");
 					return;
 				}
-				if (listening) {
-					if (recRef.current !== null) {
-						try { recRef.current.stop(); } catch {}
-					}
+				// No input device → the recognizer would fail with `audio-capture`;
+				// surface an actionable message instead of a generic error.
+				if (!(await hasMicDevice())) {
+					setSttError("noDevice");
 					return;
 				}
+				if (listening) {
+					stopMic();
+					return;
+				}
+				stopRequestedRef.current = false;
 				stopSpeaking();
 				finalTextRef.current = "";
-				const rec = createRecognizer(sttLangOf(targetLang), {
+				setSttError(null);
+				setListening(true);
+				startSession();
+			};
+			/** Start one SpeechRecognition session; in hands-free (continuous) mode the chain reopens automatically. */
+			const scheduleRestart = (delay) => {
+				clearRestartTimer();
+				restartTimerRef.current = setTimeout(() => {
+					restartTimerRef.current = null;
+					if (!stopRequestedRef.current) {
+						setListening(true);
+						startSession();
+					}
+				}, delay);
+			};
+			const startSession = () => {
+				if (stopRequestedRef.current) return;
+				const rec = createRecognizer(sttLangOf(state.prefs.targetLang), {
 					onText: (text) => {
 						finalTextRef.current = text;
 						if (props.inputActions !== undefined) props.inputActions.setDraft(text);
+						transientCountRef.current = 0;
+						resetWatchdog();
 					},
 					onEnd: () => {
+						clearWatchdog();
+						const text = finalTextRef.current;
+						finalTextRef.current = "";
 						micBusy = false;
-						setListening(false);
-						if (finalTextRef.current.trim() !== "" && autoSend && props.inputActions !== undefined) {
+						setSttError(null);
+						if (text.trim() !== "" && state.prefs.autoSend && props.inputActions !== undefined) {
 							props.inputActions.submit();
+						}
+						if (state.prefs.continuous && !stopRequestedRef.current) {
+							// Hands-free: resume after a beat so Chromium fully tears the
+							// previous capture down, then keep listening for the next sentence.
+							scheduleRestart(1000);
+						} else {
+							setListening(false);
 						}
 					},
 					onError: (code) => {
+						clearWatchdog();
 						micBusy = false;
 						setListening(false);
 						setSttError(code);
+						// Transient failures (no-speech / aborted) may retry silently in
+						// hands-free mode; permanent ones (permission, service, device) stop.
+						const permanent = code === "not-allowed" || code === "service-not-allowed"
+							|| code === "network" || code === "audio-capture" || code === "unsupported";
+						if (state.prefs.continuous && !stopRequestedRef.current && !permanent) {
+							transientCountRef.current += 1;
+							// Cap transient retries to avoid a hot loop in a broken service.
+							if (transientCountRef.current > 3) {
+								stopMic();
+								return;
+							}
+							scheduleRestart(700);
+						}
 					}
 				});
 				if (rec === null) {
 					setSttError("unsupported");
+					setListening(false);
 					return;
 				}
 				recRef.current = rec;
 				micBusy = true;
-				setSttError(null);
-				setListening(true);
 				try {
 					rec.start();
+					if (state.prefs.continuous) resetWatchdog();
 				} catch {
 					micBusy = false;
 					setListening(false);
 					setSttError("error");
+					if (state.prefs.continuous && !stopRequestedRef.current) {
+						transientCountRef.current += 1;
+						if (transientCountRef.current <= 3) scheduleRestart(800);
+					}
 				}
+			};
+			/** Stop listening in either mode; no further sessions in the chain. */
+			const stopMic = () => {
+				stopRequestedRef.current = true;
+				clearRestartTimer();
+				clearWatchdog();
+				if (recRef.current !== null) {
+					try { recRef.current.stop(); } catch {}
+					recRef.current = null;
+				}
+				micBusy = false;
+				setListening(false);
 			};
 
 			const statusDot = sttError !== null
@@ -723,6 +856,21 @@ window.__ModuleLoader__.load({
 					: !STT_SUPPORTED
 						? "🚫 " + props.t("bar.err.unsupported")
 						: "🎤 " + props.t("bar.mic.start")),
+				h("button", {
+					key: "continuous",
+					type: "button",
+					className: "vp-chip" + (continuous ? " vp-chip-on" : ""),
+					title: props.t("bar.continuous"),
+					"aria-pressed": continuous,
+					onClick: () => {
+						const next = !continuous;
+						setPref("continuous", next);
+						// The toggle doubles as the hands-free master switch:
+						// turning it on starts listening immediately, off stops it.
+						if (next && !listening) startMic();
+						else if (!next && listening) stopMic();
+					}
+				}, (continuous ? "🎙 " : "🎧 ") + props.t("bar.continuous")),
 				h("button", {
 					key: "autoread",
 					type: "button",
