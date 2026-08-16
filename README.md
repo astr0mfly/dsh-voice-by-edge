@@ -1,5 +1,14 @@
 # 🎙 dsh-voice-by-edge
 
+<!-- npm badges light up once the package is published to npm; until then they
+     show "not found" — GitHub stars/license badges work immediately. -->
+![npm version](https://img.shields.io/npm/v/dsh-voice-by-edge?label=npm&color=blue)
+![npm downloads](https://img.shields.io/npm/dm/dsh-voice-by-edge)
+![license](https://img.shields.io/github/license/astr0mfly/dsh-voice-by-edge)
+![stars](https://img.shields.io/github/stars/astr0mfly/dsh-voice-by-edge?style=social)
+
+[![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com)
+
 > 语音交流练习插件 · Voice practice mode for the DSH web app
 > 中英文语言输出 + 对话中英文朗读（TTS）+ 语音输入（STT）
 
