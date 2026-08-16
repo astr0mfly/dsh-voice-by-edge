@@ -1,0 +1,13 @@
+# Dependencies are installed by the consumer (dsh plugin add / pnpm install).
+node_modules/
+
+# Package artifacts
+*.tgz
+*.log
+npm-debug.log*
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

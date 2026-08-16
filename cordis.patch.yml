@@ -1,0 +1,19 @@
+# dsh-voice-by-edge bundle patch: one host row composing the voice practice
+# mode (server half). The client half is served automatically from the
+# package's dsh.client manifest (exports["./client"]).
+#
+# Config keys (all optional):
+#   defaultTargetLang  : 'en' | 'zh' | 'auto'  — practice target language
+#   practiceLevel      : 'beginner' | 'intermediate' | 'advanced'
+#   includeTranslation : true  — append a 【译文】 paragraph after the reply
+#   includeCorrection  : true  — append a gentle 【提示】 correction line
+#   maxReplySentences  : 3     — ask the model to keep replies short
+- insert:
+    - id: voice-by-edge
+      name: dsh-voice-by-edge
+      config:
+        defaultTargetLang: en
+        practiceLevel: beginner
+        includeTranslation: true
+        includeCorrection: true
+        maxReplySentences: 3
