@@ -44,6 +44,11 @@ dsh plugin --profile web add "github:astr0mfly/dsh-voice-by-edge#c2b51e1bc643687
 pnpm pack && dsh plugin --profile web add ./dsh-voice-by-edge-<version>.tgz
 ```
 
+> **首次安装需确认构建脚本**：pnpm 11 默认拦截依赖的构建脚本，`dsh plugin add` 会在
+> `~/.dsh/profiles/web/pnpm-workspace.yaml` 自动写入占位配置
+> `allowBuilds: { msedge-tts: set this to true or false }`——把它改成 `true` 后重新执行上面的 add 命令即可。
+> 若安装报 `ERR_PNPM_IGNORED_BUILDS: Ignored build scripts: msedge-tts@2.0.7`，就是这个步骤没完成。
+
 **方式二：本地链接安装（开发调试）**
 
 ```sh
